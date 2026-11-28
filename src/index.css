@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+/* All colours and the font live here. Change them once, everything updates. */
+@theme {
+  --font-sans: "Nunito", ui-sans-serif, system-ui, sans-serif;
+  --color-cream: #faf6ee;
+  --color-ink: #2b2a28;
+  --color-muted: #5e5a52;
+  --color-line: #e3dbcb;
+  --color-edge: #747775;
+  --color-soft-edge: #cfc6b3;
+  --color-alert: #b3261e;
+  --color-viewer: #111111;
+}
+
+body {
+  margin: 0;
+  background-color: var(--color-cream);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+}
