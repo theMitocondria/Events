@@ -1,0 +1,1006 @@
+From 2a81e458152e44c001ce82edfa5c494786bf7c16 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sun, 29 Nov 2026 15:33:47 +0000
+Subject: [PATCH] Add request access, upload flow and new top bar
+
+---
+ README.md                              |  10 ++
+ src/App.tsx                            |  10 +-
+ src/components/Button.tsx              |  24 +++
+ src/components/Dialog.tsx              |  28 ++++
+ src/components/EventCard.tsx           |  50 ++++++
+ src/components/RequestAccessDialog.tsx |  40 +++++
+ src/components/RequestUploadDialog.tsx |  37 +++++
+ src/components/TopBar.tsx              |  35 +++--
+ src/components/icons.tsx               |  10 ++
+ src/data/mock.ts                       |  35 +++--
+ src/main.tsx                           |   5 +-
+ src/pages/EventPage.tsx                |  18 ++-
+ src/pages/EventUpload.tsx              | 201 +++++++++++++++++++++++++
+ src/pages/EventsList.tsx               |  26 ++--
+ src/pages/MakeEvent.tsx                |  96 ++++++++++++
+ src/pages/PersonPage.tsx               |   4 +-
+ src/pages/Upload.tsx                   |  86 +++++++++++
+ src/state/AppState.tsx                 |  43 ++++++
+ 18 files changed, 717 insertions(+), 41 deletions(-)
+ create mode 100644 src/components/Button.tsx
+ create mode 100644 src/components/Dialog.tsx
+ create mode 100644 src/components/EventCard.tsx
+ create mode 100644 src/components/RequestAccessDialog.tsx
+ create mode 100644 src/components/RequestUploadDialog.tsx
+ create mode 100644 src/pages/EventUpload.tsx
+ create mode 100644 src/pages/MakeEvent.tsx
+ create mode 100644 src/pages/Upload.tsx
+ create mode 100644 src/state/AppState.tsx
+
+diff --git a/README.md b/README.md
+index 6168252..c550957 100644
+--- a/README.md
++++ b/README.md
+@@ -16,9 +16,19 @@ Frontend only (no auth, no backend). Vite + React + TypeScript + Tailwind CSS +
+ | `/events` | `src/pages/EventsList.tsx` |
+ | `/events/:eventId` | `src/pages/EventPage.tsx` (Find Yourself / Everyone tabs) |
+ | `/events/:eventId/people/:personId` | `src/pages/PersonPage.tsx` |
++| `/upload` | `src/pages/Upload.tsx` (requests + your events) |
++| `/upload/new` | `src/pages/MakeEvent.tsx` |
++| `/upload/:eventId` | `src/pages/EventUpload.tsx` (add files + face detection) |
+ 
+ The full-screen photo view is `src/components/PhotoViewer.tsx`. It opens from any photo grid.
+ 
++## Dummy behaviour (replace with the backend)
++
++- `src/state/AppState.tsx` holds events, access requests and upload requests in memory. A refresh resets it.
++- `CURRENT_USER.isUploader` in `src/data/mock.ts`: `true` opens the Upload page, `false` shows the "Want to upload?" popup.
++- Locked events: `access: 'locked'` in `src/data/mock.ts`. Tapping one opens the request popup, then the card shows "Request sent".
++- `EventUpload.tsx`: upload and face detection are timers. Every 5th file fails once so the Retry button can be seen.
++
+ ## Where to tweak
+ 
+ - Colours and font: `src/index.css` (the `@theme` block)
+diff --git a/src/App.tsx b/src/App.tsx
+index 132064b..a786484 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -4,12 +4,15 @@ import Landing from './pages/Landing'
+ import EventsList from './pages/EventsList'
+ import EventPage from './pages/EventPage'
+ import PersonPage from './pages/PersonPage'
++import Upload from './pages/Upload'
++import MakeEvent from './pages/MakeEvent'
++import EventUpload from './pages/EventUpload'
+ 
+ function ScrollToTop() {
+   const { pathname } = useLocation()
+   useEffect(() => {
+-  window.scrollTo(0, 0)
+-}, [pathname])
++    window.scrollTo(0, 0)
++  }, [pathname])
+   return null
+ }
+ 
+@@ -22,6 +25,9 @@ export default function App() {
+         <Route path="/events" element={<EventsList />} />
+         <Route path="/events/:eventId" element={<EventPage />} />
+         <Route path="/events/:eventId/people/:personId" element={<PersonPage />} />
++        <Route path="/upload" element={<Upload />} />
++        <Route path="/upload/new" element={<MakeEvent />} />
++        <Route path="/upload/:eventId" element={<EventUpload />} />
+         <Route path="*" element={<Navigate to="/" replace />} />
+       </Routes>
+     </>
+diff --git a/src/components/Button.tsx b/src/components/Button.tsx
+new file mode 100644
+index 0000000..7f1d33b
+--- /dev/null
++++ b/src/components/Button.tsx
+@@ -0,0 +1,24 @@
++import type { ButtonHTMLAttributes } from 'react'
++
++type Props = ButtonHTMLAttributes<HTMLButtonElement> & {
++  variant?: 'primary' | 'secondary'
++  size?: 'nav' | 'sm' | 'md' | 'lg'
++}
++
++const SIZES = {
++  nav: 'min-h-11 px-[18px] text-[17px]',
++  sm: 'min-h-10 px-4 text-base',
++  md: 'min-h-[52px] px-6 text-lg',
++  lg: 'min-h-[60px] px-8 text-[19px]',
++}
++
++export default function Button({ variant = 'primary', size = 'md', className = '', ...rest }: Props) {
++  const look = variant === 'primary' ? 'border-0 bg-ink text-cream' : 'border-[1.5px] border-edge bg-white text-ink'
++  return (
++    <button
++      type="button"
++      {...rest}
++      className={`inline-flex cursor-pointer items-center justify-center gap-2 rounded-full font-extrabold disabled:cursor-not-allowed disabled:opacity-50 ${look} ${SIZES[size]} ${className}`}
++    />
++  )
++}
+diff --git a/src/components/Dialog.tsx b/src/components/Dialog.tsx
+new file mode 100644
+index 0000000..d19e654
+--- /dev/null
++++ b/src/components/Dialog.tsx
+@@ -0,0 +1,28 @@
++import { useEffect } from 'react'
++import type { ReactNode } from 'react'
++
++// White box over a dimmed page. Click outside or press Escape to close.
++export default function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
++  useEffect(() => {
++    const onKey = (e: KeyboardEvent) => {
++      if (e.key === 'Escape') onClose()
++    }
++    window.addEventListener('keydown', onKey)
++    return () => window.removeEventListener('keydown', onKey)
++  }, [onClose])
++
++  return (
++    <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/55 p-6" onClick={onClose}>
++      <div
++        role="dialog"
++        aria-modal="true"
++        aria-label={title}
++        onClick={(e) => e.stopPropagation()}
++        className="flex w-full max-w-[460px] flex-col gap-3 rounded-[20px] bg-white p-7"
++      >
++        <h2 className="m-0 text-[26px] font-extrabold text-ink">{title}</h2>
++        {children}
++      </div>
++    </div>
++  )
++}
+diff --git a/src/components/EventCard.tsx b/src/components/EventCard.tsx
+new file mode 100644
+index 0000000..ece78e1
+--- /dev/null
++++ b/src/components/EventCard.tsx
+@@ -0,0 +1,50 @@
++import { Link } from 'react-router-dom'
++import type { EventItem } from '../data/mock'
++import { Check, Lock } from './icons'
++
++type Props = { event: EventItem; state: 'open' | 'locked' | 'sent'; onRequest: () => void }
++
++const CARD = 'block w-full overflow-hidden rounded-2xl border border-line bg-white p-0 text-left no-underline font-[inherit]'
++
++export default function EventCard({ event, state, onRequest }: Props) {
++  const inner = (
++    <>
++      <div className="relative">
++        <img
++          src={event.cover}
++          alt=""
++          className="block aspect-[4/3] w-full object-cover"
++          style={{ filter: `hue-rotate(${event.hue}deg)` }}
++        />
++        {state !== 'open' && (
++          <span className="absolute right-3 top-3 flex h-10 w-10 items-center justify-center rounded-full bg-black/60 text-white">
++            <Lock />
++          </span>
++        )}
++      </div>
++      <div className="flex flex-col gap-1 px-5 pb-5 pt-4">
++        <span className="text-[22px] font-extrabold leading-tight text-ink">{event.name}</span>
++        <span className="text-[17px] text-muted">{event.date}</span>
++        {state === 'locked' && <span className="text-[17px] font-extrabold text-ink">Request access</span>}
++        {state === 'sent' && (
++          <span className="inline-flex items-center gap-1.5 text-[17px] text-muted">
++            <Check className="h-[18px] w-[18px]" />
++            Request sent
++          </span>
++        )}
++      </div>
++    </>
++  )
++
++  if (state === 'open') {
++    return <Link to={`/events/${event.id}`} className={CARD}>{inner}</Link>
++  }
++  if (state === 'locked') {
++    return (
++      <button type="button" aria-haspopup="dialog" onClick={onRequest} className={`${CARD} cursor-pointer`}>
++        {inner}
++      </button>
++    )
++  }
++  return <div className={CARD}>{inner}</div>
++}
+diff --git a/src/components/RequestAccessDialog.tsx b/src/components/RequestAccessDialog.tsx
+new file mode 100644
+index 0000000..dc33f43
+--- /dev/null
++++ b/src/components/RequestAccessDialog.tsx
+@@ -0,0 +1,40 @@
++import { useState } from 'react'
++import type { EventItem } from '../data/mock'
++import { useAppState } from '../state/AppState'
++import Button from './Button'
++import Dialog from './Dialog'
++
++const TEXT = 'm-0 mb-3 text-[19px] leading-normal text-muted'
++
++export default function RequestAccessDialog({ event, onClose }: { event: EventItem; onClose: () => void }) {
++  const { requestAccess } = useAppState()
++  const [sent, setSent] = useState(false)
++
++  if (sent) {
++    return (
++      <Dialog title="Request sent" onClose={onClose}>
++        <p className={TEXT}>
++          You’ll be able to open <b className="font-extrabold text-ink">{event.name}</b> once it’s approved. Check back later.
++        </p>
++        <Button size="lg" onClick={onClose}>OK</Button>
++      </Dialog>
++    )
++  }
++  return (
++    <Dialog title="Request access?" onClose={onClose}>
++      <p className={TEXT}>
++        Ask to see the photos from <b className="font-extrabold text-ink">{event.name}</b>. The person who uploaded it will get your request.
++      </p>
++      <Button
++        size="lg"
++        onClick={() => {
++          requestAccess(event.id)
++          setSent(true)
++        }}
++      >
++        Request access
++      </Button>
++      <Button size="lg" variant="secondary" onClick={onClose}>Cancel</Button>
++    </Dialog>
++  )
++}
+diff --git a/src/components/RequestUploadDialog.tsx b/src/components/RequestUploadDialog.tsx
+new file mode 100644
+index 0000000..a9c7c83
+--- /dev/null
++++ b/src/components/RequestUploadDialog.tsx
+@@ -0,0 +1,37 @@
++import { useState } from 'react'
++import { useAppState } from '../state/AppState'
++import Button from './Button'
++import Dialog from './Dialog'
++
++const TEXT = 'm-0 mb-3 text-[19px] leading-normal text-muted'
++
++export default function RequestUploadDialog({ onClose }: { onClose: () => void }) {
++  const { uploadRequested, requestUpload } = useAppState()
++  const [sent, setSent] = useState(uploadRequested)
++
++  if (sent) {
++    return (
++      <Dialog title="Request sent" onClose={onClose}>
++        <p className={TEXT}>You’ll be able to upload once it’s approved. Check back later.</p>
++        <Button size="lg" onClick={onClose}>OK</Button>
++      </Dialog>
++    )
++  }
++  return (
++    <Dialog title="Want to upload?" onClose={onClose}>
++      <p className={TEXT}>
++        Uploading isn’t open for your account yet. Send a request and you’ll be able to upload once it’s approved.
++      </p>
++      <Button
++        size="lg"
++        onClick={() => {
++          requestUpload()
++          setSent(true)
++        }}
++      >
++        Request upload
++      </Button>
++      <Button size="lg" variant="secondary" onClick={onClose}>Cancel</Button>
++    </Dialog>
++  )
++}
+diff --git a/src/components/TopBar.tsx b/src/components/TopBar.tsx
+index 2fee467..2571a75 100644
+--- a/src/components/TopBar.tsx
++++ b/src/components/TopBar.tsx
+@@ -1,18 +1,29 @@
+-import { Link } from 'react-router-dom'
+-import { MOCK_EMAIL } from '../data/mock'
++import { useState } from 'react'
++import { Link, useNavigate } from 'react-router-dom'
++import { CURRENT_USER } from '../data/mock'
++import Button from './Button'
++import RequestUploadDialog from './RequestUploadDialog'
+ 
+ export default function TopBar() {
++  const navigate = useNavigate()
++  const [askUpload, setAskUpload] = useState(false)
++
+   return (
+-    <header className="flex min-h-[72px] items-center justify-between border-b border-line bg-cream px-6 md:px-12">
+-      <Link to="/events" className="text-[28px] font-extrabold tracking-tight text-ink no-underline">
+-        Events
+-      </Link>
+-      <div className="flex items-center gap-5">
+-        <span className="hidden text-[17px] text-muted md:inline">{MOCK_EMAIL}</span>
+-        <Link to="/" className="flex min-h-11 items-center text-[17px] font-extrabold text-ink underline">
+-          Sign out
++    <>
++      <header className="flex min-h-[72px] items-center justify-between border-b border-line bg-cream px-6 md:px-12">
++        <Link to="/events" className="text-[28px] font-extrabold tracking-tight text-ink no-underline">
++          Events
+         </Link>
+-      </div>
+-    </header>
++        <div className="flex items-center gap-2.5">
++          <Button size="nav" onClick={() => (CURRENT_USER.isUploader ? navigate('/upload') : setAskUpload(true))}>
++            Upload
++          </Button>
++          <Button size="nav" variant="secondary" onClick={() => navigate('/')}>
++            Sign out
++          </Button>
++        </div>
++      </header>
++      {askUpload && <RequestUploadDialog onClose={() => setAskUpload(false)} />}
++    </>
+   )
+ }
+diff --git a/src/components/icons.tsx b/src/components/icons.tsx
+index d66a3e1..fab8beb 100644
+--- a/src/components/icons.tsx
++++ b/src/components/icons.tsx
+@@ -34,3 +34,13 @@ export const GoogleG = ({ className = 'h-6 w-6' }: IconProps) => (
+     <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+   </svg>
+ )
++
++export const Lock = ({ className = 'h-5 w-5' }: IconProps) => (
++  <svg {...base} strokeWidth={2.2} className={className}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
++)
++export const Check = ({ className = 'h-5 w-5' }: IconProps) => (
++  <svg {...base} strokeWidth={2.6} className={className}><path d="M5 13l4 4 10-10" /></svg>
++)
++export const UploadIcon = ({ className = 'h-[22px] w-[22px]' }: IconProps) => (
++  <svg {...base} strokeWidth={2.4} className={className}><path d="M12 16V5M8 9l4-4 4 4M5 15v4h14v-4" /></svg>
++)
+diff --git a/src/data/mock.ts b/src/data/mock.ts
+index e8f12e7..557d0f9 100644
+--- a/src/data/mock.ts
++++ b/src/data/mock.ts
+@@ -1,22 +1,39 @@
+ // Dummy data. When the backend is ready, replace these with API calls.
+ 
+-export type EventItem = { id: string; name: string; date: string; tint: string }
++export type EventItem = {
++  id: string
++  name: string
++  date: string
++  tint: string
++  hue: number // only used to tint the stand-in cover image; remove with real covers
++  cover: string // thumbnail: event card AND the faded photo at the top of the event page
++  access: 'open' | 'locked' // 'locked' = the user must request access
++  mine?: boolean // uploaded by the current user
++}
+ export type Person = { id: string; tint: string; dark: string }
+ export type Media = { id: number; tint: string; dark: string; kind: 'photo' | 'video'; duration?: string }
++export type UploadRequest = { id: string; name: string; email: string; eventId: string }
+ 
+-export const MOCK_EMAIL = 'dhruv@gmail.com'
++// Flip isUploader to false to see what everyone else gets (the "Want to upload?" popup).
++export const CURRENT_USER = { isUploader: true }
+ 
+-// Stand-in image used for the event cover and the full-screen photo view.
++// Stand-in image used for covers and the full-screen photo view.
+ export const COVER_IMAGE = '/sample/event-cover.jpg'
+ 
+ const TINTS = ['#E8DFCF', '#DDE6DA', '#E6DADA', '#D9E2EA', '#EADFC8', '#DCD9E8']
+ const DARKS = ['#CDBFA6', '#B9CDB4', '#CDB5B5', '#B2C4D3', '#D2C3A0', '#BDB8D6']
+ 
+ export const events: EventItem[] = [
+-  { id: 'sharma-wedding', name: 'Sharma Wedding', date: '12 February 2026', tint: TINTS[0] },
+-  { id: 'goa-trip', name: 'Goa Trip', date: '3 December 2025', tint: TINTS[1] },
+-  { id: 'riyas-birthday', name: "Riya's Birthday", date: '18 August 2025', tint: TINTS[2] },
+-  { id: 'sharma-reception', name: 'Sharma Reception', date: '14 February 2026', tint: TINTS[3] },
++  { id: 'sharma-wedding', name: 'Sharma Wedding', date: '12 February 2026', tint: TINTS[0], hue: 0, cover: COVER_IMAGE, access: 'open', mine: true },
++  { id: 'goa-trip', name: 'Goa Trip', date: '3 December 2025', tint: TINTS[1], hue: 60, cover: COVER_IMAGE, access: 'open', mine: true },
++  { id: 'riyas-birthday', name: 'Riya’s Birthday', date: '18 August 2025', tint: TINTS[2], hue: 150, cover: COVER_IMAGE, access: 'locked' },
++  { id: 'sharma-reception', name: 'Sharma Reception', date: '14 February 2026', tint: TINTS[3], hue: 220, cover: COVER_IMAGE, access: 'locked' },
++]
++
++export const uploadRequests: UploadRequest[] = [
++  { id: 'r1', name: 'Anita Sharma', email: 'anita.sharma@gmail.com', eventId: 'sharma-wedding' },
++  { id: 'r2', name: 'Rohan Mehta', email: 'rohan.m@gmail.com', eventId: 'sharma-wedding' },
++  { id: 'r3', name: 'Priya Verma', email: 'priya.v@gmail.com', eventId: 'goa-trip' },
+ ]
+ 
+ export const people: Person[] = Array.from({ length: 40 }, (_, i) => ({
+@@ -43,6 +60,6 @@ export function makeMedia(total: number): Media[] {
+ export const EVERYONE_MEDIA = makeMedia(240)
+ export const PERSON_MEDIA = makeMedia(36)
+ 
+-export function getEvent(id: string | undefined): EventItem {
+-  return events.find((e) => e.id === id) ?? events[0]
++export function getEvent(list: EventItem[], id: string | undefined): EventItem {
++  return list.find((e) => e.id === id) ?? list[0]
+ }
+diff --git a/src/main.tsx b/src/main.tsx
+index ade9d64..92a1d66 100644
+--- a/src/main.tsx
++++ b/src/main.tsx
+@@ -3,11 +3,14 @@ import { createRoot } from 'react-dom/client'
+ import { BrowserRouter } from 'react-router-dom'
+ import './index.css'
+ import App from './App.tsx'
++import { AppStateProvider } from './state/AppState'
+ 
+ createRoot(document.getElementById('root')!).render(
+   <StrictMode>
+     <BrowserRouter>
+-      <App />
++      <AppStateProvider>
++        <App />
++      </AppStateProvider>
+     </BrowserRouter>
+   </StrictMode>,
+ )
+diff --git a/src/pages/EventPage.tsx b/src/pages/EventPage.tsx
+index 7817130..4f6f8fd 100644
+--- a/src/pages/EventPage.tsx
++++ b/src/pages/EventPage.tsx
+@@ -1,27 +1,37 @@
+ import { useState } from 'react'
+-import { useParams } from 'react-router-dom'
++import { Navigate, useParams } from 'react-router-dom'
+ import TopBar from '../components/TopBar'
+ import BackButton from '../components/BackButton'
+ import Tabs from '../components/Tabs'
+ import type { TabValue } from '../components/Tabs'
+ import PeopleGrid from '../components/PeopleGrid'
+ import MediaSection from '../components/MediaSection'
+-import { COVER_IMAGE, EVERYONE_MEDIA, getEvent } from '../data/mock'
++import { EVERYONE_MEDIA, getEvent } from '../data/mock'
++import { useAppState } from '../state/AppState'
+ 
+ const CONTAINER = 'mx-auto max-w-[1100px] px-6 md:px-12'
+ 
+ export default function EventPage() {
+   const { eventId } = useParams()
+-  const event = getEvent(eventId)
++  const { events } = useAppState()
++  const event = getEvent(events, eventId)
+   const [tab, setTab] = useState<TabValue>('find')
+ 
++  // Locked events can't be opened by URL either
++  if (event.access !== 'open') return <Navigate to="/events" replace />
++
+   return (
+     <>
+       <TopBar />
+ 
+       {/* Full-width photo that fades into the page background */}
+       <section className="relative h-[360px] w-full bg-[#b9a98c] md:h-[520px]">
+-        <img src={COVER_IMAGE} alt="" className="absolute inset-0 h-full w-full object-cover" />
++        <img
++          src={event.cover}
++          alt=""
++          className="absolute inset-0 h-full w-full object-cover"
++          style={{ filter: `hue-rotate(${event.hue}deg)` }}
++        />
+         <div
+           className="absolute inset-0"
+           style={{
+diff --git a/src/pages/EventUpload.tsx b/src/pages/EventUpload.tsx
+new file mode 100644
+index 0000000..87db67a
+--- /dev/null
++++ b/src/pages/EventUpload.tsx
+@@ -0,0 +1,201 @@
++import { useEffect, useRef, useState } from 'react'
++import { Navigate, useParams } from 'react-router-dom'
++import BackButton from '../components/BackButton'
++import Button from '../components/Button'
++import { Check, UploadIcon } from '../components/icons'
++import TopBar from '../components/TopBar'
++import { CURRENT_USER, getEvent } from '../data/mock'
++import { useAppState } from '../state/AppState'
++
++type UploadFile = {
++  id: number
++  name: string
++  thumb?: string
++  progress: number
++  status: 'uploading' | 'done' | 'failed'
++  tried: boolean
++}
++
++const CARD = 'rounded-2xl border border-line bg-white p-5'
++const MUTED = 'text-[17px] leading-normal text-muted'
++
++export default function EventUpload() {
++  const { eventId } = useParams()
++  const { events } = useAppState()
++  const event = getEvent(events, eventId)
++
++  const inputRef = useRef<HTMLInputElement>(null)
++  const nextId = useRef(0)
++  const [files, setFiles] = useState<UploadFile[]>([])
++  const [faces, setFaces] = useState<'off' | 'running' | 'done'>('off')
++  const [facePct, setFacePct] = useState(0)
++
++  const active = files.some((f) => f.status === 'uploading')
++
++  // DUMMY upload: 3 files at a time, +25% every 0.4s. Every 5th file fails once so "Retry" can be seen.
++  // Replace this effect with real upload calls to the backend.
++  useEffect(() => {
++    if (!active) return
++    const timer = setInterval(() => {
++      setFiles((prev) => {
++        let slots = 3
++        return prev.map((f) => {
++          if (f.status !== 'uploading' || slots === 0) return f
++          slots--
++          const progress = Math.min(f.progress + 25, 100)
++          if (progress < 100) return { ...f, progress }
++          if (!f.tried && f.id % 5 === 4) return { ...f, progress: 0, status: 'failed', tried: true }
++          return { ...f, progress: 100, status: 'done', tried: true }
++        })
++      })
++    }, 400)
++    return () => clearInterval(timer)
++  }, [active])
++
++  // DUMMY face detection: counts up to 100%.
++  useEffect(() => {
++    if (faces !== 'running') return
++    const timer = setInterval(() => setFacePct((p) => p + 10), 500)
++    return () => clearInterval(timer)
++  }, [faces])
++  useEffect(() => {
++    if (facePct >= 100) setFaces('done')
++  }, [facePct])
++
++  if (!CURRENT_USER.isUploader) return <Navigate to="/events" replace />
++
++  const addFiles = (list: FileList | null) => {
++    if (!list) return
++    const added: UploadFile[] = Array.from(list).map((f) => ({
++      id: nextId.current++,
++      name: f.name,
++      thumb: f.type.startsWith('image/') ? URL.createObjectURL(f) : undefined,
++      progress: 0,
++      status: 'uploading',
++      tried: false,
++    }))
++    setFiles((prev) => [...prev, ...added])
++  }
++
++  const retry = (id: number) =>
++    setFiles((prev) => prev.map((f) => (f.id === id ? { ...f, status: 'uploading', progress: 0 } : f)))
++
++  const total = files.length
++  const done = files.filter((f) => f.status === 'done').length
++  const failed = files.filter((f) => f.status === 'failed').length
++  const summary = active
++    ? `Uploading ${done} of ${total}`
++    : failed > 0
++      ? `${done} of ${total} uploaded. ${failed} failed.`
++      : `All ${total} uploaded`
++
++  return (
++    <>
++      <TopBar />
++      <main className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 pb-16 pt-6 md:px-12">
++        <div className="self-start">
++          <BackButton to="/upload" label="Back" />
++        </div>
++
++        <div className="flex items-center gap-4">
++          <img
++            src={event.cover}
++            alt=""
++            className="h-[72px] w-24 flex-none rounded-[10px] object-cover"
++            style={{ filter: `hue-rotate(${event.hue}deg)` }}
++          />
++          <div className="flex flex-col gap-0.5">
++            <span className="text-[26px] font-extrabold leading-[1.15] text-ink md:text-[32px]">{event.name}</span>
++            <span className={MUTED}>{event.date}</span>
++          </div>
++        </div>
++
++        <div
++          onDragOver={(e) => e.preventDefault()}
++          onDrop={(e) => {
++            e.preventDefault()
++            addFiles(e.dataTransfer.files)
++          }}
++          className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-soft-edge bg-white px-4 py-7"
++        >
++          <input ref={inputRef} type="file" multiple accept="image/*,video/*" className="hidden" onChange={(e) => addFiles(e.target.files)} />
++          <Button size="lg" className="min-w-[280px]" onClick={() => inputRef.current?.click()}>
++            <UploadIcon />
++            Add photos and videos
++          </Button>
++          <span className={`hidden md:block ${MUTED}`}>or drag them here</span>
++        </div>
++
++        {total > 0 && (
++          <div className={`${CARD} flex flex-col gap-3`}>
++            <span className="text-xl font-extrabold text-ink">{summary}</span>
++            <div className="h-3 w-full rounded-md bg-line">
++              <div className="h-3 rounded-md bg-ink transition-[width]" style={{ width: `${(done / total) * 100}%` }} />
++            </div>
++            {active && <span className={MUTED}>Please keep this page open until it finishes.</span>}
++            <div className="mt-2">
++              {files.map((f) => (
++                <div key={f.id} className="flex items-center gap-3.5 border-t border-line py-3">
++                  {f.thumb ? (
++                    <img src={f.thumb} alt="" className="h-[42px] w-14 flex-none rounded-lg object-cover" />
++                  ) : (
++                    <div className="h-[42px] w-14 flex-none rounded-lg bg-line" />
++                  )}
++                  <span className="min-w-0 flex-1 truncate text-lg text-ink">{f.name}</span>
++                  {f.status === 'done' && (
++                    <span className="inline-flex items-center gap-1.5 text-[17px] font-extrabold text-ink">
++                      <Check />
++                      Done
++                    </span>
++                  )}
++                  {f.status === 'uploading' && (
++                    <div className="flex items-center gap-2.5">
++                      <div className="h-2 w-[90px] rounded bg-line">
++                        <div className="h-2 rounded bg-ink" style={{ width: `${f.progress}%` }} />
++                      </div>
++                      <span className="text-[17px] text-muted">{f.progress}%</span>
++                    </div>
++                  )}
++                  {f.status === 'failed' && (
++                    <div className="flex items-center gap-2.5">
++                      <span className="text-[17px] text-alert">Failed</span>
++                      <Button size="sm" variant="secondary" onClick={() => retry(f.id)}>Retry</Button>
++                    </div>
++                  )}
++                </div>
++              ))}
++            </div>
++          </div>
++        )}
++
++        <div className={`${CARD} flex flex-col gap-3.5`}>
++          <span className="text-xl font-extrabold text-ink">Face detection</span>
++          <span className={MUTED}>Groups the faces in your photos so guests can find themselves.</span>
++          {faces === 'off' && (
++            <Button
++              size="lg"
++              className="w-full md:w-auto md:self-start"
++              onClick={() => {
++                setFacePct(0)
++                setFaces('running')
++              }}
++            >
++              Enable face detection
++            </Button>
++          )}
++          {faces === 'running' && (
++            <Button size="lg" disabled className="w-full md:w-auto md:self-start">
++              Finding faces… {Math.min(facePct, 100)}% done
++            </Button>
++          )}
++          {faces === 'done' && (
++            <span className="inline-flex items-center gap-2 text-lg font-extrabold text-ink">
++              <Check />
++              Faces found. Guests can now find themselves.
++            </span>
++          )}
++        </div>
++      </main>
++    </>
++  )
++}
+diff --git a/src/pages/EventsList.tsx b/src/pages/EventsList.tsx
+index c7237ce..e0e70e3 100644
+--- a/src/pages/EventsList.tsx
++++ b/src/pages/EventsList.tsx
+@@ -1,26 +1,28 @@
+-import { Link } from 'react-router-dom'
++import { useState } from 'react'
++import EventCard from '../components/EventCard'
++import RequestAccessDialog from '../components/RequestAccessDialog'
+ import TopBar from '../components/TopBar'
+-import { events } from '../data/mock'
++import type { EventItem } from '../data/mock'
++import { useAppState } from '../state/AppState'
+ 
+ export default function EventsList() {
++  const { events, requestedIds } = useAppState()
++  const [asking, setAsking] = useState<EventItem | null>(null)
++
+   return (
+     <>
+       <TopBar />
+       <main className="mx-auto grid max-w-[1100px] grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-7 px-6 pb-12 pt-8 md:px-12">
+         {events.map((e) => (
+-          <Link
++          <EventCard
+             key={e.id}
+-            to={`/events/${e.id}`}
+-            className="block overflow-hidden rounded-2xl border border-line bg-white no-underline"
+-          >
+-            <div className="aspect-[4/3] w-full" style={{ background: e.tint }} />
+-            <div className="flex flex-col gap-1 px-5 pb-5 pt-4">
+-              <span className="text-[22px] font-extrabold leading-tight text-ink">{e.name}</span>
+-              <span className="text-[17px] text-muted">{e.date}</span>
+-            </div>
+-          </Link>
++            event={e}
++            state={e.access === 'open' ? 'open' : requestedIds.includes(e.id) ? 'sent' : 'locked'}
++            onRequest={() => setAsking(e)}
++          />
+         ))}
+       </main>
++      {asking && <RequestAccessDialog event={asking} onClose={() => setAsking(null)} />}
+     </>
+   )
+ }
+diff --git a/src/pages/MakeEvent.tsx b/src/pages/MakeEvent.tsx
+new file mode 100644
+index 0000000..8fbd292
+--- /dev/null
++++ b/src/pages/MakeEvent.tsx
+@@ -0,0 +1,96 @@
++import { useRef, useState } from 'react'
++import { Navigate, useNavigate } from 'react-router-dom'
++import BackButton from '../components/BackButton'
++import Button from '../components/Button'
++import TopBar from '../components/TopBar'
++import { COVER_IMAGE, CURRENT_USER } from '../data/mock'
++import { useAppState } from '../state/AppState'
++
++const INPUT =
++  'box-border min-h-14 w-full rounded-[14px] border-[1.5px] border-edge bg-white px-[18px] font-[inherit] text-[19px] text-ink placeholder:text-[#6f6a60]'
++const LABEL = 'text-[19px] font-extrabold text-ink'
++
++function formatDate(value: string) {
++  return new Date(`${value}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
++}
++
++export default function MakeEvent() {
++  const { addEvent } = useAppState()
++  const navigate = useNavigate()
++  const fileRef = useRef<HTMLInputElement>(null)
++  const [name, setName] = useState('')
++  const [date, setDate] = useState('')
++  const [preview, setPreview] = useState<string | null>(null)
++
++  if (!CURRENT_USER.isUploader) return <Navigate to="/events" replace />
++
++  const ready = name.trim() !== '' && date !== ''
++
++  const submit = () => {
++    const id = `${name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`
++    addEvent({
++      id,
++      name: name.trim(),
++      date: formatDate(date),
++      tint: '#E8DFCF',
++      hue: 0,
++      cover: preview ?? COVER_IMAGE,
++      access: 'open',
++      mine: true,
++    })
++    navigate(`/upload/${id}`)
++  }
++
++  return (
++    <>
++      <TopBar />
++      <main className="mx-auto flex max-w-[640px] flex-col gap-6 px-6 pb-16 pt-6 md:px-12">
++        <div className="self-start">
++          <BackButton to="/upload" label="Back" />
++        </div>
++        <h1 className="m-0 text-4xl font-extrabold leading-[1.1] text-ink">Make an event</h1>
++
++        <label className="flex flex-col gap-2">
++          <span className={LABEL}>Event name</span>
++          <input type="text" value={name} onChange={(e) => setName(e.target.value)} placeholder="For example, Sharma Wedding" className={INPUT} />
++        </label>
++
++        <label className="flex flex-col gap-2">
++          <span className={LABEL}>Date</span>
++          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={INPUT} />
++        </label>
++
++        <div className="flex flex-col gap-2">
++          <span className={LABEL}>Thumbnail</span>
++          <input
++            ref={fileRef}
++            type="file"
++            accept="image/*"
++            className="hidden"
++            onChange={(e) => {
++              const file = e.target.files?.[0]
++              if (file) setPreview(URL.createObjectURL(file))
++            }}
++          />
++          {preview ? (
++            <div className="flex flex-col items-start gap-3">
++              <img src={preview} alt="" className="aspect-[4/3] max-h-[360px] w-full rounded-2xl object-cover" />
++              <Button variant="secondary" onClick={() => fileRef.current?.click()}>Change photo</Button>
++            </div>
++          ) : (
++            <div className="flex aspect-[4/3] max-h-[360px] w-full flex-col items-center justify-center gap-3.5 rounded-2xl border-2 border-dashed border-soft-edge bg-white p-4 text-center">
++              <Button variant="secondary" onClick={() => fileRef.current?.click()}>Add a photo</Button>
++              <span className="max-w-[340px] text-[17px] leading-normal text-muted">
++                This photo shows on the event card and at the top of the event page.
++              </span>
++            </div>
++          )}
++        </div>
++
++        <Button size="lg" disabled={!ready} onClick={submit} className="w-full md:min-w-60 md:w-auto md:self-start">
++          Make event
++        </Button>
++      </main>
++    </>
++  )
++}
+diff --git a/src/pages/PersonPage.tsx b/src/pages/PersonPage.tsx
+index f00d6ae..f306b70 100644
+--- a/src/pages/PersonPage.tsx
++++ b/src/pages/PersonPage.tsx
+@@ -4,10 +4,12 @@ import BackButton from '../components/BackButton'
+ import MediaSection from '../components/MediaSection'
+ import Silhouette from '../components/Silhouette'
+ import { PERSON_MEDIA, getEvent, people } from '../data/mock'
++import { useAppState } from '../state/AppState'
+ 
+ export default function PersonPage() {
+   const { eventId, personId } = useParams()
+-  const event = getEvent(eventId)
++  const { events } = useAppState()
++  const event = getEvent(events, eventId)
+   const person = people.find((p) => p.id === personId) ?? people[0]
+ 
+   return (
+diff --git a/src/pages/Upload.tsx b/src/pages/Upload.tsx
+new file mode 100644
+index 0000000..117976b
+--- /dev/null
++++ b/src/pages/Upload.tsx
+@@ -0,0 +1,86 @@
++import { Link, Navigate, useNavigate } from 'react-router-dom'
++import Button from '../components/Button'
++import TopBar from '../components/TopBar'
++import { CURRENT_USER } from '../data/mock'
++import { useAppState } from '../state/AppState'
++
++const CARD = 'rounded-2xl border border-line bg-white'
++const MUTED = 'text-[17px] leading-normal text-muted'
++
++export default function Upload() {
++  const { events, requests, resolveRequest } = useAppState()
++  const navigate = useNavigate()
++  if (!CURRENT_USER.isUploader) return <Navigate to="/events" replace />
++
++  const mine = events.filter((e) => e.mine)
++
++  return (
++    <>
++      <TopBar />
++      <main className="mx-auto flex max-w-[760px] flex-col gap-6 px-6 pb-16 pt-6 md:px-12">
++        <h1 className="m-0 text-4xl font-extrabold leading-[1.1] text-ink">Upload</h1>
++
++        <section className="flex flex-col gap-3.5">
++          <div className="flex items-center gap-3">
++            <h2 className="m-0 text-[26px] font-extrabold text-ink">Requests</h2>
++            {requests.length > 0 && (
++              <span className="inline-flex h-8 min-w-8 items-center justify-center rounded-full bg-ink px-2.5 text-[17px] font-extrabold text-cream">
++                {requests.length}
++              </span>
++            )}
++          </div>
++          {requests.length === 0 && <p className={`m-0 ${MUTED}`}>No requests right now.</p>}
++          {requests.map((r) => {
++            const eventName = events.find((e) => e.id === r.eventId)?.name
++            return (
++              <div key={r.id} className={`${CARD} flex flex-col gap-4 p-[18px] md:flex-row md:items-center md:justify-between md:px-[22px]`}>
++                <div className="flex min-w-0 flex-col gap-0.5">
++                  <span className="text-xl font-extrabold text-ink">{r.name}</span>
++                  <span className={MUTED}>{r.email}</span>
++                  <span className={MUTED}>
++                    Wants to see <b className="font-extrabold text-ink">{eventName}</b>
++                  </span>
++                </div>
++                <div className="flex gap-2.5 md:flex-none">
++                  <Button className="flex-1 md:flex-none" onClick={() => resolveRequest(r.id)}>Approve</Button>
++                  <Button variant="secondary" className="flex-1 md:flex-none" onClick={() => resolveRequest(r.id)}>Decline</Button>
++                </div>
++              </div>
++            )
++          })}
++        </section>
++
++        <section className="mt-3 flex flex-col gap-4">
++          <div className="flex flex-col gap-3.5 md:flex-row md:items-center md:justify-between">
++            <h2 className="m-0 text-[26px] font-extrabold text-ink">Your events</h2>
++            <Button size="lg" className="w-full md:w-auto" onClick={() => navigate('/upload/new')}>
++              Make an event
++            </Button>
++          </div>
++          {mine.map((e) => (
++            <div key={e.id} className={`${CARD} flex flex-col gap-3.5 p-4 md:flex-row md:items-center md:gap-[18px] md:pr-[22px]`}>
++              <div className="flex min-w-0 flex-1 items-center gap-3.5">
++                <img
++                  src={e.cover}
++                  alt=""
++                  className="h-[72px] w-24 flex-none rounded-[10px] object-cover"
++                  style={{ filter: `hue-rotate(${e.hue}deg)` }}
++                />
++                <div className="flex min-w-0 flex-col gap-0.5">
++                  <span className="text-xl font-extrabold text-ink">{e.name}</span>
++                  <span className={MUTED}>{e.date}</span>
++                </div>
++              </div>
++              <Link
++                to={`/upload/${e.id}`}
++                className="inline-flex min-h-[52px] items-center justify-center rounded-full border-[1.5px] border-edge bg-white px-6 text-lg font-extrabold text-ink no-underline"
++              >
++                Add files
++              </Link>
++            </div>
++          ))}
++        </section>
++      </main>
++    </>
++  )
++}
+diff --git a/src/state/AppState.tsx b/src/state/AppState.tsx
+new file mode 100644
+index 0000000..01add20
+--- /dev/null
++++ b/src/state/AppState.tsx
+@@ -0,0 +1,43 @@
++import { createContext, useContext, useState } from 'react'
++import type { ReactNode } from 'react'
++import { events as seedEvents, uploadRequests as seedRequests } from '../data/mock'
++import type { EventItem, UploadRequest } from '../data/mock'
++
++// In-memory stand-in for the backend. Everything resets on page refresh.
++type AppState = {
++  events: EventItem[]
++  addEvent: (e: EventItem) => void
++  requestedIds: string[] // events this user asked access for
++  requestAccess: (id: string) => void
++  uploadRequested: boolean // this user asked to become an uploader
++  requestUpload: () => void
++  requests: UploadRequest[] // access requests waiting for the uploader
++  resolveRequest: (id: string) => void
++}
++
++const Ctx = createContext<AppState | null>(null)
++
++export function AppStateProvider({ children }: { children: ReactNode }) {
++  const [events, setEvents] = useState<EventItem[]>(seedEvents)
++  const [requestedIds, setRequestedIds] = useState<string[]>(['sharma-reception'])
++  const [uploadRequested, setUploadRequested] = useState(false)
++  const [requests, setRequests] = useState<UploadRequest[]>(seedRequests)
++
++  const value: AppState = {
++    events,
++    addEvent: (e) => setEvents((es) => [e, ...es]),
++    requestedIds,
++    requestAccess: (id) => setRequestedIds((ids) => (ids.includes(id) ? ids : [...ids, id])),
++    uploadRequested,
++    requestUpload: () => setUploadRequested(true),
++    requests,
++    resolveRequest: (id) => setRequests((rs) => rs.filter((r) => r.id !== id)),
++  }
++  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
++}
++
++export function useAppState() {
++  const v = useContext(Ctx)
++  if (!v) throw new Error('useAppState must be used inside AppStateProvider')
++  return v
++}
+-- 
+2.43.0
+

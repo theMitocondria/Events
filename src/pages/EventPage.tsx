@@ -1,19 +1,24 @@
 import { useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Navigate, useParams } from 'react-router-dom'
 import TopBar from '../components/TopBar'
 import BackButton from '../components/BackButton'
 import Tabs from '../components/Tabs'
 import type { TabValue } from '../components/Tabs'
 import PeopleGrid from '../components/PeopleGrid'
 import MediaSection from '../components/MediaSection'
-import { COVER_IMAGE, EVERYONE_MEDIA, getEvent } from '../data/mock'
+import { EVERYONE_MEDIA, getEvent } from '../data/mock'
+import { useAppState } from '../state/AppState'
 
 const CONTAINER = 'mx-auto max-w-[1100px] px-6 md:px-12'
 
 export default function EventPage() {
   const { eventId } = useParams()
-  const event = getEvent(eventId)
+  const { events } = useAppState()
+  const event = getEvent(events, eventId)
   const [tab, setTab] = useState<TabValue>('find')
+
+  // Locked events can't be opened by URL either
+  if (event.access !== 'open') return <Navigate to="/events" replace />
 
   return (
     <>
@@ -21,7 +26,12 @@ export default function EventPage() {
 
       {/* Full-width photo that fades into the page background */}
       <section className="relative h-[360px] w-full bg-[#b9a98c] md:h-[520px]">
-        <img src={COVER_IMAGE} alt="" className="absolute inset-0 h-full w-full object-cover" />
+        <img
+          src={event.cover}
+          alt=""
+          className="absolute inset-0 h-full w-full object-cover"
+          style={{ filter: `hue-rotate(${event.hue}deg)` }}
+        />
         <div
           className="absolute inset-0"
           style={{

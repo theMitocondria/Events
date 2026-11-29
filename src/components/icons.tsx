@@ -34,3 +34,13 @@ export const GoogleG = ({ className = 'h-6 w-6' }: IconProps) => (
     <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
   </svg>
 )
+
+export const Lock = ({ className = 'h-5 w-5' }: IconProps) => (
+  <svg {...base} strokeWidth={2.2} className={className}><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+)
+export const Check = ({ className = 'h-5 w-5' }: IconProps) => (
+  <svg {...base} strokeWidth={2.6} className={className}><path d="M5 13l4 4 10-10" /></svg>
+)
+export const UploadIcon = ({ className = 'h-[22px] w-[22px]' }: IconProps) => (
+  <svg {...base} strokeWidth={2.4} className={className}><path d="M12 16V5M8 9l4-4 4 4M5 15v4h14v-4" /></svg>
+)

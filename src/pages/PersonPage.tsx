@@ -4,10 +4,12 @@ import BackButton from '../components/BackButton'
 import MediaSection from '../components/MediaSection'
 import Silhouette from '../components/Silhouette'
 import { PERSON_MEDIA, getEvent, people } from '../data/mock'
+import { useAppState } from '../state/AppState'
 
 export default function PersonPage() {
   const { eventId, personId } = useParams()
-  const event = getEvent(eventId)
+  const { events } = useAppState()
+  const event = getEvent(events, eventId)
   const person = people.find((p) => p.id === personId) ?? people[0]
 
   return (
